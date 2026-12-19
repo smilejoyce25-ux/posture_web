@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>坐姿監測與即時提醒系統（Posture Guard Web）</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --ok: #22c55e;
+      --warn: #eab308;
+      --bad: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .app {
+      max-width: 980px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+    .banner {
+      padding: 14px 18px;
+      border-radius: 12px;
+      font-weight: 600;
+      background: #334155;
+      border: 2px solid #475569;
+      transition: all 0.2s ease;
+    }
+    .banner.status-ok { background: rgba(34, 197, 94, 0.16); border-color: var(--ok); color: #bbf7d0; }
+    .banner.status-recover { background: rgba(56, 189, 248, 0.15); border-color: var(--accent); color: #bae6fd; }
+    .banner.status-warn { background: rgba(234, 179, 8, 0.18); border-color: var(--warn); color: #fef08a; }
+    .banner.status-bad { background: rgba(239, 68, 68, 0.2); border-color: var(--bad); color: #fecaca; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 820px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--card);
+      border-radius: 14px;
+      padding: 16px;
+      border: 1px solid #334155;
+    }
+    .video-wrap {
+      position: relative;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #020617;
+      aspect-ratio: 4 / 3;
+      border: 3px solid #334155;
+    }
+    .video-wrap.frame-ok { border-color: var(--ok); }
+    .video-wrap.frame-warn { border-color: var(--warn); }
+    .video-wrap.frame-bad { border-color: var(--bad); }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+      display: block;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    button, select {
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid #475569;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #0f172a;
+      border-color: var(--accent);
+      font-weight: 700;
+    }
+    button.active {
+      background: #f59e0b;
+      color: #0f172a;
+      border-color: #f59e0b;
+      font-weight: 700;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .metric {
+      background: #0f172a;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid #334155;
+    }
+    .metric .label { font-size: 12px; color: var(--muted); }
+    .metric .val { font-size: 20px; font-weight: 700; margin-top: 4px; }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 0;
+      border-bottom: 1px solid #334155;
+      font-size: 14px;
+    }
+    .row:last-child { border-bottom: none; }
+    .muted { color: var(--muted); font-size: 13px; margin-top: 8px; line-height: 1.5; }
+    canvas { display: none; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div id="statusBanner" class="banner">尚未啟動鏡頭 — 請點擊「開啟鏡頭」</div>
+
+    <div class="grid">
+      <div class="card">
+        <div id="videoWrap" class="video-wrap">
+          <video id="video" playsinline autoplay muted></video>
+        </div>
+        <div class="controls">
+          <button id="startBtn" class="primary">開啟鏡頭</button>
+          <button id="stopBtn">關閉鏡頭</button>
+          <button id="calibrateBtn">校準目前好坐姿</button>
+          <button id="modeBtn">模式：日常模式</button>
+          <button id="dndBtn">專注勿擾：關</button>
+          <button id="resetAlertBtn">重置冷卻</button>
+        </div>
+        <div class="controls">
+          <label for="sensitivitySelect">靈敏度：</label>
+          <select id="sensitivitySelect">
+            <option value="low">寬鬆</option>
+            <option value="medium" selected>標準</option>
+            <option value="high">嚴格</option>
+          </select>
+          <button id="notifPermBtn">授權系統通知</button>
+        </div>
+        <p class="muted">
+          隱私說明：所有影像皆在瀏覽器本機 Canvas 進行灰階快照比對，不會上傳或錄影。切到背景分頁時可能受瀏覽器節流影響。
+        </p>
+      </div>
+
+      <div class="card">
+        <div class="metrics">
+          <div class="metric">
+            <div class="label">連續不良秒數</div>
+            <div id="streakSecVal" class="val">0.0s</div>
+          </div>
+          <div class="metric">
+            <div class="label">連續坐直秒數</div>
+            <div id="goodSecVal" class="val">0.0s</div>
+          </div>
+          <div class="metric">
+            <div class="label">畫面差異度</div>
+            <div id="diffVal" class="val">0.0%</div>
+          </div>
+          <div class="metric">
+            <div class="label">冷卻剩餘</div>
+            <div id="cooldownVal" class="val">0s</div>
+          </div>
+        </div>
+
+        <div class="row"><span>目前模式</span><strong id="modeText">日常模式（1m→3m→5m）</strong></div>
+        <div class="row"><span>目前退避階梯</span><strong id="tierVal">1 分鐘</strong></div>
+        <div class="row"><span>當下判定原因</span><strong id="reasonText">無</strong></div>
+        <div class="row"><span>最近一次通知</span><strong id="lastAlertText">尚未通知</strong></div>
+        <div class="row"><span>已觸發次數</span><strong id="alertCountText">0</strong></div>
+      </div>
+    </div>
+  </div>
+
+  <canvas id="canvas" width="160" height="120"></canvas>
+
+  <script>
+    const GRACE_SECONDS = 0.5;
+    const LEVEL1_SECONDS = 3.0;
+    const LEVEL2_SECONDS = 8.0;
+    const RESET_STREAK_SECONDS = 3.0;
+    const DARK_GRAY_CUTOFF = 65;
+
+    const DEMO_COOLDOWN_MS = 15 * 1000;
+    const DAILY_BACKOFF_MS = [60 * 1000, 3 * 60 * 1000, 5 * 60 * 1000];
+
+    const CALIBRATION_FRAMES = 8;
+    const CALIBRATION_INTERVAL_MS = 120;
+    const FALLBACK_INTERVAL_MS = 250;
+
+    const SENSITIVITY_MAP = {
+      low:    { diffThreshold: 0.20, darkRatioThreshold: 0.40 },
+      medium: { diffThreshold: 0.15, darkRatioThreshold: 0.34 },
+      high:   { diffThreshold: 0.11, darkRatioThreshold: 0.28 }
+    };
+
+    const video = document.getElementById("video");
+    const videoWrap = document.getElementById("videoWrap");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    const statusBanner = document.getElementById("statusBanner");
+    const streakSecVal = document.getElementById("streakSecVal");
+    const goodSecVal = document.getElementById("goodSecVal");
+    const diffVal = document.getElementById("diffVal");
+    const tierVal = document.getElementById("tierVal");
+    const cooldownVal = document.getElementById("cooldownVal");
+    const modeText = document.getElementById("modeText");
+    const reasonText = document.getElementById("reasonText");
+    const lastAlertText = document.getElementById("lastAlertText");
+    const alertCountText = document.getElementById("alertCountText");
+
+    const startBtn = document.getElementById("startBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const calibrateBtn = document.getElementById("calibrateBtn");
+    const modeBtn = document.getElementById("modeBtn");
+    const dndBtn = document.getElementById("dndBtn");
+    const resetAlertBtn = document.getElementById("resetAlertBtn");
+    const sensitivitySelect = document.getElementById("sensitivitySelect");
+    const notifPermBtn = document.getElementById("notifPermBtn");
+
+    let stream = null;
+    let rafId = null;
+    let fallbackTimerId = null;
+    let lastFrameMs = null;
+    let lastRafSeenMs = 0;
+    let calibrationToken = 0;
+    let isCalibrating = false;
+
+    let baselineGray = null;
+    let rawBadStartMs = null;
+    let streakMs = 0;
+    let goodStreakMs = 0;
+
+    let isDemoMode = false;
+    let isDnd = false;
+    let lastAlertMs = 0;
+    let activeCooldownMs = 0;
+    let alertEscalationIndex = 0;
+    let alertCount = 0;
+
+    function toGrayscale(imageData) {
+      const d = imageData.data;
+      const gray = new Float32Array(d.length / 4);
+      for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+        gray[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      }
+      return gray;
+    }
+
+    function captureSnapshot() {
+      if (!stream || video.readyState < 2) return null;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      return toGrayscale(img);
+    }
+
+    function sleep(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    async function runMultiFrameCalibration(token) {
+      if (!stream) return;
+      isCalibrating = true;
+      calibrateBtn.disabled = true;
+      rawBadStartMs = null;
+      streakMs = 0;
+      goodStreakMs = 0;
+      setBanner("status-recover", `校準中，請坐直不動（0/${CALIBRATION_FRAMES}）…`);
+
+      await sleep(350);
+      if (token !== calibrationToken || !stream) {
+        isCalibrating = false;
+        calibrateBtn.disabled = false;
+        return;
+      }
+
+      const frames = [];
+      for (let i = 0; i < CALIBRATION_FRAMES; i++) {
+        if (token !== calibrationToken || !stream) {
+          isCalibrating = false;
+          calibrateBtn.disabled = false;
+          return;
+        }
+        const snap = captureSnapshot();
+        if (snap) frames.push(snap);
+        setBanner("status-recover", `校準中，請坐直不動（${frames.length}/${CALIBRATION_FRAMES}）…`);
+        if (i < CALIBRATION_FRAMES - 1) {
+          await sleep(CALIBRATION_INTERVAL_MS);
+        }
+      }
+
+      if (frames.length > 0) {
+        const len = frames[0].length;
+        const avg = new Float32Array(len);
+        for (const f of frames) {
+          for (let i = 0; i < len; i++) avg[i] += f[i];
+        }
+        for (let i = 0; i < len; i++) avg[i] /= frames.length;
+
+        baselineGray = avg;
+        lastAlertMs = 0;
+        activeCooldownMs = 0;
+        alertEscalationIndex = 0;
+        lastFrameMs = null;
+        setBanner("status-ok", `已完成 ${frames.length} 幀平均校準，並重置冷卻狀態`);
+      } else {
+        setBanner("status-warn", "校準失敗：尚未取得有效影像，請再試一次");
+      }
+
+      isCalibrating = false;
+      calibrateBtn.disabled = false;
+    }
+
+    function computeMetrics(currentGray) {
+      let darkCount = 0;
+      for (let i = 0; i < currentGray.length; i++) {
+        if (currentGray[i] < DARK_GRAY_CUTOFF) darkCount++;
+      }
+      const darkRatio = darkCount / currentGray.length;
+
+      let diffRatio = 0;
+      if (baselineGray && baselineGray.length === currentGray.length) {
+        let diffSum = 0;
+        for (let i = 0; i < currentGray.length; i++) {
+          diffSum += Math.abs(currentGray[i] - baselineGray[i]) / 255;
+        }
+        diffRatio = diffSum / currentGray.length;
+      }
+      return { diffRatio, darkRatio };
+    }
+
+    function getCurrentCooldownMs() {
+      if (isDemoMode) return DEMO_COOLDOWN_MS;
+      return DAILY_BACKOFF_MS[Math.min(alertEscalationIndex, DAILY_BACKOFF_MS.length - 1)];
+    }
+
+    function formatTierLabel() {
+      if (isDemoMode) return "展示 15s";
+      const ms = getCurrentCooldownMs();
+      return `${Math.round(ms / 60000)} 分鐘`;
+    }
+
+    function playBeep(level) {
+      if (isDnd) return;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioCtx();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = level >= 2 ? "sawtooth" : "sine";
+        osc.frequency.value = level >= 2 ? 880 : 660;
+        gain.gain.value = 0.08;
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        setTimeout(() => {
+          osc.stop();
+          audioCtx.close();
+        }, level >= 2 ? 320 : 180);
+      } catch (_) {}
+    }
+
+    function triggerCrossWindowAlert(level, reasonStr, basisSec) {
+      const now = Date.now();
+      const cooldownMs = getCurrentCooldownMs();
+      if (now - lastAlertMs < cooldownMs) return;
+
+      lastAlertMs = now;
+      activeCooldownMs = cooldownMs;
+      alertCount += 1;
+
+      if (!isDemoMode) {
+        alertEscalationIndex = Math.min(alertEscalationIndex + 1, DAILY_BACKOFF_MS.length - 1);
+      }
+
+      lastAlertText.textContent = new Date(now).toLocaleTimeString("zh-TW", { hour12: false });
+      alertCountText.textContent = String(alertCount);
+
+      playBeep(level);
+
+      if (!isDnd && "Notification" in window && Notification.permission === "granted") {
+        const title = level >= 2 ? "嚴重坐姿提醒！" : "坐姿提醒";
+        new Notification(title, {
+          body: `${reasonStr}（連續 ${basisSec.toFixed(1)} 秒）`,
+          tag: "posture-guard-alert",
+          renotify: true
+        });
+      }
+    }
+
+    function setBanner(cls, text) {
+      statusBanner.className = `banner ${cls}`;
+      statusBanner.textContent = text;
+    }
+
+    function setFrame(cls) {
+      videoWrap.className = `video-wrap ${cls}`;
+    }
+
+    function stepDetection(nowMs, source) {
+      if (!stream) return;
+      if (lastFrameMs === null) lastFrameMs = nowMs;
+      const dtSec = Math.min(Math.max((nowMs - lastFrameMs) / 1000, 0), 0.25);
+      lastFrameMs = nowMs;
+
+      if (isCalibrating) return;
+
+      const hidden = document.hidden;
+      if (hidden) {
+        rawBadStartMs = null;
+        setBanner("status-recover", "偵測已進入背景節流／暫停（切回前景後恢復即時判定）");
+        return;
+      }
+
+      const gray = captureSnapshot();
+      const reasons = [];
+      let diffRatio = 0;
+
+      if (gray && baselineGray) {
+        const metrics = computeMetrics(gray);
+        diffRatio = metrics.diffRatio;
+        const cfg = SENSITIVITY_MAP[sensitivitySelect.value] || SENSITIVITY_MAP.medium;
+
+        if (metrics.diffRatio > cfg.diffThreshold) {
+          reasons.push("姿勢偏離基準");
+        }
+        if (metrics.darkRatio > cfg.darkRatioThreshold) {
+          reasons.push("頭部靠近/畫面偏暗");
+        }
+      }
+
+      if (reasons.length > 0) {
+        goodStreakMs = 0;
+        if (rawBadStartMs === null) rawBadStartMs = nowMs;
+        const rawElapsedSec = (nowMs - rawBadStartMs) / 1000;
+        if (rawElapsedSec >= GRACE_SECONDS) {
+          streakMs += dtSec * 1000;
+        }
+      } else {
+        rawBadStartMs = null;
+        streakMs = 0;
+        if (baselineGray) {
+          goodStreakMs += dtSec * 1000;
+        }
+      }
+
+      const streakSec = streakMs / 1000;
+      const goodSec = goodStreakMs / 1000;
+      const reasonStr = reasons.length > 0 ? reasons.join("、") : "無";
+      const fallbackTag = source === "fallback" ? "（備援計時）" : "";
+
+      if (reasons.length === 0 && goodSec >= RESET_STREAK_SECONDS) {
+        alertEscalationIndex = 0;
+        setBanner("status-ok", `坐姿良好 — 持續保持！${fallbackTag}`);
+        setFrame("frame-ok");
+      } else if (reasons.length > 0 && streakSec >= LEVEL2_SECONDS) {
+        setBanner("status-bad", `嚴重提醒：${reasonStr}已連續 ${streakSec.toFixed(1)} 秒！${fallbackTag}`);
+        setFrame("frame-bad");
+        triggerCrossWindowAlert(2, reasonStr, streakSec);
+      } else if (reasons.length > 0 && streakSec >= LEVEL1_SECONDS) {
+        setBanner("status-warn", `輕微提醒：${reasonStr}已連續 ${streakSec.toFixed(1)} 秒${fallbackTag}`);
+        setFrame("frame-warn");
+        triggerCrossWindowAlert(1, reasonStr, streakSec);
+      } else if (reasons.length === 0) {
+        setBanner("status-recover", `坐姿恢復中（已連續坐直 ${goodSec.toFixed(1)}s / 滿 ${RESET_STREAK_SECONDS}s 重置階梯）${fallbackTag}`);
+        setFrame("frame-ok");
+      } else {
+        setBanner("status-ok", `連續偵測中（${streakSec.toFixed(1)}s）${fallbackTag}`);
+        setFrame("frame-ok");
+      }
+
+      const remainMs = lastAlertMs === 0 ? 0 : Math.max(0, activeCooldownMs - (Date.now() - lastAlertMs));
+
+      streakSecVal.textContent = `${streakSec.toFixed(1)}s`;
+      goodSecVal.textContent = `${goodSec.toFixed(1)}s`;
+      diffVal.textContent = `${(diffRatio * 100).toFixed(1)}%`;
+      tierVal.textContent = formatTierLabel();
+      cooldownVal.textContent = `${Math.ceil(remainMs / 1000)}s`;
+      reasonText.textContent = reasonStr;
+    }
+
+    function loop(nowMs) {
+      if (!stream) return;
+      lastRafSeenMs = performance.now();
+      stepDetection(nowMs, "raf");
+      rafId = requestAnimationFrame(loop);
+    }
+
+    function startLoops() {
+      stopLoops();
+      lastFrameMs = null;
+      lastRafSeenMs = performance.now();
+      rafId = requestAnimationFrame(loop);
+      fallbackTimerId = setInterval(() => {
+        if (!stream || isCalibrating || document.hidden) return;
+        if (performance.now() - lastRafSeenMs > 500) {
+          stepDetection(performance.now(), "fallback");
+        }
+      }, FALLBACK_INTERVAL_MS);
+    }
+
+    function stopLoops() {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = null;
+      if (fallbackTimerId) clearInterval(fallbackTimerId);
+      fallbackTimerId = null;
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (!stream) return;
+      rawBadStartMs = null;
+      lastFrameMs = null;
+      if (document.hidden) {
+        setBanner("status-recover", "偵測已進入背景節流／暫停（切回前景後恢復即時判定）");
+      } else if (!isCalibrating) {
+        lastRafSeenMs = performance.now();
+        setBanner("status-ok", "已回到前景，恢復即時坐姿偵測");
+      }
+    });
+
+    startBtn.addEventListener("click", async () => {
+      if (stream) return;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: 640, height: 480, facingMode: "user" },
+          audio: false
+        });
+        video.srcObject = stream;
+        await video.play();
+        calibrationToken += 1;
+        startLoops();
+        runMultiFrameCalibration(calibrationToken);
+      } catch (err) {
+        setBanner("status-bad", `開鏡失敗：${err.message || err}`);
+      }
+    });
+
+    stopBtn.addEventListener("click", () => {
+      calibrationToken += 1;
+      isCalibrating = false;
+      calibrateBtn.disabled = false;
+      stopLoops();
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+      }
+      video.srcObject = null;
+      streakMs = 0;
+      goodStreakMs = 0;
+      rawBadStartMs = null;
+      setBanner("", "鏡頭已關閉");
+      setFrame("");
+    });
+
+    calibrateBtn.addEventListener("click", () => {
+      if (!stream) {
+        setBanner("status-warn", "請先開啟鏡頭再校準");
+        return;
+      }
+      calibrationToken += 1;
+      runMultiFrameCalibration(calibrationToken);
+    });
+
+    modeBtn.addEventListener("click", () => {
+      isDemoMode = !isDemoMode;
+      lastAlertMs = 0;
+      activeCooldownMs = 0;
+      alertEscalationIndex = 0;
+      modeBtn.textContent = `模式：${isDemoMode ? "展示模式" : "日常模式"}`;
+      modeText.textContent = isDemoMode ? "展示模式（15s 固定）" : "日常模式（1m→3m→5m）";
+      tierVal.textContent = formatTierLabel();
+    });
+
+    dndBtn.addEventListener("click", () => {
+      isDnd = !isDnd;
+      dndBtn.textContent = `專注勿擾：${isDnd ? "開" : "關"}`;
+      dndBtn.classList.toggle("active", isDnd);
+    });
+
+    resetAlertBtn.addEventListener("click", () => {
+      lastAlertMs = 0;
+      activeCooldownMs = 0;
+      alertEscalationIndex = 0;
+      streakMs = 0;
+      goodStreakMs = 0;
+      rawBadStartMs = null;
+      cooldownVal.textContent = "0s";
+      tierVal.textContent = formatTierLabel();
+    });
+
+    notifPermBtn.addEventListener("click", async () => {
+      if (!("Notification" in window)) {
+        setBanner("status-warn", "此瀏覽器不支援系統通知");
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      setBanner("status-ok", `系統通知權限：${perm}`);
+    });
+  </script>
+</body>
+</html>
